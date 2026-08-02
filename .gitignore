@@ -6,3 +6,10 @@ __pycache__/
 
 # Runtime data saved by the persistence feature
 data.json
+
+# Care Advisor runtime artifacts
+advisor_log.jsonl
+
+# Local secrets — never commit your API key
+.streamlit/secrets.toml
+.env
