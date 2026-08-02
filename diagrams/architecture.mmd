@@ -1,0 +1,50 @@
+%% PawPal+ Applied AI System — architecture (DRAFT for the final project).
+%%
+%% Solid boxes = what already exists (Modules 1-3). Dashed "AI Assistant"
+%% subgraph = the planned AI extension for the final project. Update this file
+%% once the specific extension (RAG / agentic loop / confidence scoring) is chosen.
+
+flowchart TD
+    User([Pet owner])
+
+    subgraph UI["Presentation layer — app.py (Streamlit)"]
+        Forms["Owner / Pet / Task forms"]
+        Views["Schedule table, conflict warnings,<br/>Tasks-at-a-glance"]
+    end
+
+    subgraph Logic["Logic layer — pawpal_system.py"]
+        Owner["Owner"]
+        Pet["Pet"]
+        Task["Task"]
+        Scheduler["Scheduler<br/>(build_plan, sort_by_time,<br/>filter, find_conflicts,<br/>next_available_slot, recurrence)"]
+    end
+
+    subgraph Data["Persistence"]
+        JSON[("data.json")]
+    end
+
+    subgraph AI["AI Assistant (planned extension)"]
+        direction TB
+        LLM["LLM (Claude API)"]
+        RAG["Retrieval / knowledge base<br/>(pet-care guidance)"]
+        Guard["Validation & guardrails"]
+        Score["Confidence / self-critique scoring"]
+    end
+
+    User --> Forms
+    Forms --> Owner
+    Owner --> Pet
+    Pet --> Task
+    Views --> Scheduler
+    Scheduler --> Owner
+    Owner <--> JSON
+
+    %% Planned wiring for the AI layer
+    Scheduler -.-> LLM
+    RAG -.-> LLM
+    LLM -.-> Guard
+    Guard -.-> Score
+    Score -.-> Views
+
+    classDef planned stroke-dasharray: 5 5;
+    class AI,LLM,RAG,Guard,Score planned;
