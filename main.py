@@ -8,12 +8,15 @@ with the `tabulate` library and emoji status indicators. Run with:
     python main.py
 """
 
+import os
 import sys
 from datetime import date
 
 from tabulate import tabulate
 
+from advisor import CareAdvisor
 from pawpal_system import Owner, Pet, Scheduler, Task
+from retrieval import Retriever
 
 # Print emoji/box-drawing characters safely even on a Windows cp1252 console.
 try:
@@ -153,6 +156,41 @@ def demo_recurring(owner: Owner, scheduler: Scheduler) -> None:
           f"(completed={upcoming.completed})")
 
 
+def demo_advisor(owner: Owner, scheduler: Scheduler) -> None:
+    """Demo the RAG Care Advisor: local retrieval, the guardrail, and (if an
+    API key is set) one live grounded answer. Retrieval and the guardrail cost
+    zero API tokens, so this section runs for free without a key."""
+    print("\n" + "=" * 52)
+    print("🐾 Care Advisor (RAG extension)")
+    print("=" * 52)
+
+    advisor = CareAdvisor(Retriever.from_directory("knowledge"), log_path=None)
+
+    # 1) Local retrieval — free, offline, no tokens.
+    question = "How often should I walk my dog?"
+    hits = advisor.retriever.retrieve(question, top_k=3)
+    print(f"\nQuestion: {question}")
+    print("Retrieved from the local knowledge base (0 API tokens):")
+    for doc, score in hits:
+        print(f"  {PRIORITY_ICONS.get('medium', '')} {doc.title}  (relevance {score:.2f})")
+
+    # 2) Guardrail — an off-topic question is declined WITHOUT any model call.
+    off_topic = advisor.ask("How do I fix my car engine?")
+    print(f"\nGuardrail check — asked an off-topic question:")
+    print(f"  refused={off_topic.refused} (no API call, 0 tokens)")
+
+    # 3) Live grounded answer — only if the user has configured a key.
+    print("\nGrounded answer:")
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        result = advisor.ask(question)
+        print(f"  {result.answer}")
+        print(f"  Confidence: {result.confidence_label} ({result.confidence:.2f}) | "
+              f"Sources: {', '.join(result.sources)} | "
+              f"Tokens: {result.input_tokens}+{result.output_tokens}")
+    else:
+        print("  (set ANTHROPIC_API_KEY to see a live, Haiku-generated grounded answer)")
+
+
 def main() -> None:
     """Run the full CLI demo."""
     owner = build_owner()
@@ -164,6 +202,7 @@ def main() -> None:
     print_conflicts(owner, scheduler)
     print_next_slot(owner, scheduler)
     demo_recurring(owner, scheduler)
+    demo_advisor(owner, scheduler)
 
 
 if __name__ == "__main__":

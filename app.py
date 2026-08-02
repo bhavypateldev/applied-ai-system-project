@@ -10,9 +10,29 @@ from datetime import date
 
 import streamlit as st
 
+from advisor import CareAdvisor
 from pawpal_system import Owner, Pet, Scheduler, Task
+from retrieval import Retriever
 
 st.set_page_config(page_title="PawPal+", page_icon="🐾", layout="centered")
+
+
+def ensure_api_key() -> bool:
+    """Make ANTHROPIC_API_KEY available to the SDK from env or st.secrets.
+
+    Returns True if a key is configured. Reading st.secrets is wrapped in a
+    try/except because it raises when no secrets file exists.
+    """
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        return True
+    try:
+        key = st.secrets.get("ANTHROPIC_API_KEY")
+    except Exception:  # no secrets.toml present
+        key = None
+    if key:
+        os.environ["ANTHROPIC_API_KEY"] = key
+        return True
+    return False
 
 st.title("🐾 PawPal+")
 
@@ -230,6 +250,72 @@ if st.button("Generate schedule"):
         )
         with st.expander("Why this plan?", expanded=True):
             st.text(scheduler.explain(plan))
+
+# --- Care Advisor (RAG extension) ---------------------------------------------
+st.divider()
+st.subheader("🐾 Care Advisor")
+st.caption(
+    "Ask an everyday pet-care question. Answers are grounded in a small local "
+    "knowledge base (retrieval costs no tokens); off-topic questions are declined "
+    "before any API call. Not a substitute for a veterinarian."
+)
+
+# Build the retriever and advisor once, then keep them in session state so the
+# advisor's response cache survives Streamlit's per-interaction reruns.
+if "advisor" not in st.session_state:
+    st.session_state.advisor = CareAdvisor(Retriever.from_directory("knowledge"))
+advisor: CareAdvisor = st.session_state.advisor
+
+if not ensure_api_key():
+    st.info(
+        "No `ANTHROPIC_API_KEY` found. Retrieval and the off-topic guardrail still "
+        "work, but answering a valid question needs a key (set the `ANTHROPIC_API_KEY` "
+        "environment variable or add it to `.streamlit/secrets.toml`)."
+    )
+
+question = st.text_input(
+    "Your question",
+    placeholder="e.g. How often should I walk my dog?",
+    key="advisor_question",
+)
+review_plan = st.checkbox(
+    "Also consider my current schedule when answering",
+    help="Feeds today's generated plan to the advisor so it can comment on it.",
+)
+
+if st.button("Ask the advisor"):
+    if not question.strip():
+        st.warning("Type a question first.")
+    else:
+        plan_context = None
+        if review_plan:
+            plan_context = scheduler.explain(scheduler.build_plan(owner.all_tasks()))
+        try:
+            result = advisor.ask(question, plan_context=plan_context)
+        except Exception as error:  # e.g. missing key / network / SDK not installed
+            result = None
+            st.error(
+                "Couldn't get an answer from the Claude API. Check that "
+                "`ANTHROPIC_API_KEY` is set and the `anthropic` package is installed.\n\n"
+                f"Details: {error}"
+            )
+
+        if result is not None:
+            if result.refused:
+                st.warning(result.answer)
+            else:
+                st.markdown(f"**Advisor:** {result.answer}")
+                badge = {"High": "🟢", "Medium": "🟡", "Low": "🔴"}[result.confidence_label]
+                cost = (
+                    "⚡ cached (0 tokens)"
+                    if result.cached
+                    else f"{result.input_tokens}+{result.output_tokens} tokens"
+                )
+                st.caption(
+                    f"{badge} Confidence: {result.confidence_label} "
+                    f"({result.confidence:.2f}) · Sources: "
+                    f"{', '.join(result.sources)} · {cost}"
+                )
 
 # --- Data persistence ---------------------------------------------------------
 st.divider()
