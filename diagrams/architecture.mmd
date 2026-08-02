@@ -1,8 +1,9 @@
-%% PawPal+ Applied AI System — architecture (DRAFT for the final project).
+%% PawPal+ Applied AI System — architecture.
 %%
-%% Solid boxes = what already exists (Modules 1-3). Dashed "AI Assistant"
-%% subgraph = the planned AI extension for the final project. Update this file
-%% once the specific extension (RAG / agentic loop / confidence scoring) is chosen.
+%% Solid boxes are implemented. The "Care Advisor" subgraph is the RAG AI
+%% extension (retrieval.py + advisor.py). Its design goal is minimum token cost:
+%% local retrieval and the guardrail spend ZERO API tokens, and only a grounded
+%% answer on a relevant, uncached question ever calls the model (Claude Haiku 4.5).
 
 flowchart TD
     User([Pet owner])
@@ -10,25 +11,29 @@ flowchart TD
     subgraph UI["Presentation layer — app.py (Streamlit)"]
         Forms["Owner / Pet / Task forms"]
         Views["Schedule table, conflict warnings,<br/>Tasks-at-a-glance"]
+        Ask["Care Advisor panel<br/>(question + 'review my plan')"]
     end
 
     subgraph Logic["Logic layer — pawpal_system.py"]
         Owner["Owner"]
         Pet["Pet"]
         Task["Task"]
-        Scheduler["Scheduler<br/>(build_plan, sort_by_time,<br/>filter, find_conflicts,<br/>next_available_slot, recurrence)"]
+        Scheduler["Scheduler<br/>(build_plan, sort, filter,<br/>find_conflicts, next_available_slot,<br/>recurrence, explain)"]
     end
 
     subgraph Data["Persistence"]
         JSON[("data.json")]
     end
 
-    subgraph AI["AI Assistant (planned extension)"]
+    subgraph AI["Care Advisor — RAG extension (token-frugal)"]
         direction TB
-        LLM["LLM (Claude API)"]
-        RAG["Retrieval / knowledge base<br/>(pet-care guidance)"]
-        Guard["Validation & guardrails"]
-        Score["Confidence / self-critique scoring"]
+        Retr["Retriever — retrieval.py<br/>local TF-IDF over knowledge/*.md<br/>(0 API tokens)"]
+        KB[("knowledge/*.md<br/>pet-care knowledge base")]
+        Cache["Response cache<br/>(repeat Q = 0 tokens)"]
+        Guard["Guardrail<br/>score &lt; threshold -> refuse<br/>(no model call, 0 tokens)"]
+        LLM["Claude Haiku 4.5<br/>system prompt cached<br/>+ top-k snippets only"]
+        Score["Grounding check +<br/>confidence score<br/>(0 extra tokens)"]
+        Log[("advisor_log.jsonl<br/>tokens, sources, confidence")]
     end
 
     User --> Forms
@@ -39,12 +44,19 @@ flowchart TD
     Scheduler --> Owner
     Owner <--> JSON
 
-    %% Planned wiring for the AI layer
-    Scheduler -.-> LLM
-    RAG -.-> LLM
-    LLM -.-> Guard
-    Guard -.-> Score
-    Score -.-> Views
+    %% Care Advisor data flow
+    Ask --> Retr
+    KB --> Retr
+    Retr --> Guard
+    Ask -. review my plan .-> Scheduler
+    Guard -- relevant --> Cache
+    Cache -- miss --> LLM
+    Cache -- hit --> Views
+    Guard -- off-topic --> Views
+    LLM --> Score
+    Score --> Views
+    Score -.-> Log
+    Guard -.-> Log
 
-    classDef planned stroke-dasharray: 5 5;
-    class AI,LLM,RAG,Guard,Score planned;
+    classDef ai stroke:#7b6,stroke-width:2px;
+    class Retr,KB,Cache,Guard,LLM,Score,Log ai;

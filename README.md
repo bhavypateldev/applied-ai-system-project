@@ -1,6 +1,16 @@
-# PawPal+ (Module 2 Project)
+# PawPal+ — Applied AI System
 
-You are building **PawPal+**, a Streamlit app that helps a pet owner plan care tasks for their pet.
+**PawPal+** is a Streamlit app that helps a pet owner plan care tasks for their pet.
+This repository is the **Applied AI System** version: it extends the original
+scheduling app with a **RAG Care Advisor** — a retrieval-grounded assistant that
+answers everyday pet-care questions and can review your generated schedule. The
+advisor is engineered to spend as few Claude API tokens as possible (local
+retrieval, an off-topic guardrail that never calls the model, a response cache, the
+low-cost Haiku model, and prompt caching). See
+[🤖 Care Advisor (RAG extension)](#-care-advisor-rag-extension) below.
+
+> **AI system architecture:** [`diagrams/architecture.mmd`](diagrams/architecture.mmd)
+> (Mermaid source) shows the layers and the token-frugal Care Advisor data flow.
 
 ## Scenario
 
@@ -43,6 +53,62 @@ and the Streamlit UI (`app.py`):
   (`Task.next_occurrence()` using `timedelta`).
 - **Persistent UI state** — the `Owner` is stored in `st.session_state`, so pets and
   tasks survive Streamlit's reruns.
+
+## 🤖 Care Advisor (RAG extension)
+
+The Applied AI extension is a **Retrieval-Augmented Generation (RAG)** pet-care
+advisor. Ask a question like *"How often should I walk my dog?"* and it retrieves
+the most relevant facts from a local knowledge base, then has Claude write a short
+answer **grounded only in those facts** — with a confidence score and its sources.
+It can also **review your generated schedule** (tick *"consider my current
+schedule"*), so the AI changes what the system does rather than sitting beside it.
+
+### Designed to save tokens
+
+Token cost was the primary design constraint. Each mechanism below removes tokens:
+
+| Mechanism | Where | Effect |
+|-----------|-------|--------|
+| **Local TF-IDF retrieval** | `retrieval.py` | Finds relevant docs with no embedding/API call — **0 tokens**. |
+| **Guardrail before the call** | `advisor.py` | If the best match scores below a threshold, it refuses **without calling the model** — off-topic questions cost **0 tokens**. |
+| **Response cache** | `advisor.py` | A repeated question returns the stored answer — **0 tokens**. |
+| **Cheap model + small prompt** | `advisor.py` | Uses **Claude Haiku 4.5** (lowest-cost capable model) and sends only the top-k snippets, not the whole KB. |
+| **Prompt caching** | `advisor.py` | The stable system prompt is marked `cache_control` so its prefix is billed at a discount as the KB grows. |
+| **Grounding + confidence** | `advisor.py` | Confidence comes from the retrieval score + answer-vs-source overlap — **no second model call**. |
+
+**Threshold probe** (cosine similarity of the top retrieved doc): on-topic questions
+score **0.19–0.45**, while off-topic questions ("fix my car engine", "stock tips")
+score **0.00**, so the guardrail threshold of **0.08** cleanly separates them.
+
+**Reliability & logging.** The guardrail refuses off-topic input and the system
+prompt tells Claude to defer to a vet for medical/emergency questions and to answer
+only from the retrieved text. Every call is appended to `advisor_log.jsonl`
+(question, retrieved doc ids, tokens, confidence, cache hit) for auditing.
+
+### Files
+
+- `knowledge/*.md` — the pet-care knowledge base (one topic per file).
+- `retrieval.py` — the local TF-IDF retriever (zero-token retrieval).
+- `advisor.py` — `CareAdvisor`: guardrail → Haiku answer → grounding + confidence,
+  with a response cache and logging. The Anthropic client is injectable.
+- `tests/test_advisor.py` — 11 tests using a **fake client** (0 tokens, no API key).
+
+### Configure your API key
+
+The advisor needs an Anthropic API key **only to answer a valid question**
+(retrieval, the guardrail, and the tests never need one). Provide it either way:
+
+```bash
+# Option A — environment variable
+export ANTHROPIC_API_KEY="sk-ant-..."      # PowerShell: $env:ANTHROPIC_API_KEY="sk-ant-..."
+
+# Option B — Streamlit secrets (gitignored)
+cp .streamlit/secrets.toml.example .streamlit/secrets.toml   # then paste your key
+```
+
+Then run `streamlit run app.py` and use the **🐾 Care Advisor** panel, or run
+`python main.py` to see the retrieval + guardrail demo (and a live answer if a key
+is set).
 
 ## Getting started
 
@@ -136,7 +202,10 @@ Run the full suite from the project root:
 python -m pytest
 ```
 
-**What the tests cover** (`tests/test_pawpal.py`, 27 tests):
+The suite has **38 tests total**: 27 for the scheduling logic
+(`tests/test_pawpal.py`) and 11 for the RAG Care Advisor (`tests/test_advisor.py`).
+
+**Scheduling tests** (`tests/test_pawpal.py`, 27 tests):
 
 - **Core objects** — `mark_complete()` flips status, `add_task()` grows a pet's task
   count, and `Owner.all_tasks()` collects tasks across pets.
@@ -157,21 +226,39 @@ python -m pytest
 - **Edge cases** — a pet with no tasks and an empty owner produce an empty plan without
   errors.
 
+**Care Advisor tests** (`tests/test_advisor.py`, 11 tests, all with a fake client):
+
+- **Happy path** — an on-topic question calls the model once, returns the answer, and
+  reports the correct source docs.
+- **Guardrail** — an off-topic or empty question is refused **without any model call**
+  (asserted via the fake client's call count).
+- **Response cache** — a repeated question (including different casing/spacing) is served
+  from cache and does **not** call the model again.
+- **Confidence & grounding** — a grounded answer scores higher confidence than one full
+  of words absent from the sources.
+- **Prompt shape** — the system prompt is marked for prompt caching, and only the top-k
+  snippets (not the full KB) are sent; plan context is included when requested.
+- **Logging** — each call appends a JSONL record with the expected fields.
+
 Successful run:
 
 ```
-collected 27 items
+collected 38 items
 
+tests\test_advisor.py ...........                                        [ 28%]
 tests\test_pawpal.py ...........................                         [100%]
 
-============================= 27 passed in 0.11s ==============================
+============================= 38 passed in 0.19s ==============================
 ```
 
-**Confidence level: ★★★★☆ (4/5).** All 27 tests pass, covering the happy paths and the
-main edge cases for scheduling, sorting, filtering, conflicts, recurrence, persistence,
-and slot-finding. Docking one star because conflict detection only catches exact
-same-time collisions (not overlapping durations) and the recurring flow isn't yet
-exercised through the Streamlit UI — both noted as future work in `reflection.md`.
+**Confidence level: ★★★★☆ (4/5).** All 38 tests pass, covering the scheduling logic
+(happy paths + edge cases for sorting, filtering, conflicts, recurrence, persistence,
+slot-finding) and the Care Advisor (retrieval guardrail, response cache, grounding,
+confidence, prompt shape, logging) — the AI tests run with a fake client, so they need
+no API key and cost no tokens. Docking one star because conflict detection only catches
+exact same-time collisions (not overlapping durations), the recurring flow isn't yet
+exercised through the Streamlit UI, and the advisor's *live* generation quality is
+verified manually rather than in CI (mocking the model is what keeps the suite free).
 
 ## 📐 Smarter Scheduling
 
