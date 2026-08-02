@@ -1,17 +1,23 @@
 %% PawPal+ Applied AI System — architecture.
 %%
-%% Solid boxes are implemented. The "Care Advisor" subgraph is the RAG AI
-%% extension (retrieval.py + advisor.py). Its design goal is minimum token cost:
-%% local retrieval and the guardrail spend ZERO API tokens, and only a grounded
-%% answer on a relevant, uncached question ever calls the model (Claude Haiku 4.5).
+%% Data flow:  INPUT (owner's question / tasks)
+%%          -> PROCESS (retrieve -> guardrail -> cache -> Haiku -> grounding+confidence)
+%%          -> OUTPUT (answer + sources + confidence in the UI)
+%%
+%% Main components: Retriever, Guardrail, LLM agent (Claude Haiku 4.5),
+%% Evaluator (grounding + confidence). The "Verification" lane shows where
+%% TESTS and a HUMAN check the AI's results.
+%%
+%% Token cost is minimized by design: local retrieval and the guardrail spend
+%% ZERO API tokens; only a relevant, uncached question ever calls the model.
 
 flowchart TD
     User([Pet owner])
 
     subgraph UI["Presentation layer — app.py (Streamlit)"]
         Forms["Owner / Pet / Task forms"]
-        Views["Schedule table, conflict warnings,<br/>Tasks-at-a-glance"]
-        Ask["Care Advisor panel<br/>(question + 'review my plan')"]
+        Views["OUTPUT: schedule table, conflict<br/>warnings, and Care Advisor answer<br/>(answer + sources + confidence)"]
+        Ask["INPUT: Care Advisor panel<br/>(question + 'review my plan')"]
     end
 
     subgraph Logic["Logic layer — pawpal_system.py"]
@@ -27,15 +33,21 @@ flowchart TD
 
     subgraph AI["Care Advisor — RAG extension (token-frugal)"]
         direction TB
-        Retr["Retriever — retrieval.py<br/>local TF-IDF over knowledge/*.md<br/>(0 API tokens)"]
+        Retr["1. Retriever — retrieval.py<br/>local TF-IDF over knowledge/*.md<br/>(0 API tokens)"]
         KB[("knowledge/*.md<br/>pet-care knowledge base")]
-        Cache["Response cache<br/>(repeat Q = 0 tokens)"]
-        Guard["Guardrail<br/>score &lt; threshold -> refuse<br/>(no model call, 0 tokens)"]
-        LLM["Claude Haiku 4.5<br/>system prompt cached<br/>+ top-k snippets only"]
-        Score["Grounding check +<br/>confidence score<br/>(0 extra tokens)"]
+        Guard["2. Guardrail<br/>score &lt; threshold -> refuse<br/>(no model call, 0 tokens)"]
+        Cache["3. Response cache<br/>(repeat Q = 0 tokens)"]
+        LLM["4. LLM agent — Claude Haiku 4.5<br/>system prompt cached<br/>+ top-k snippets only"]
+        Score["5. Evaluator: grounding check<br/>+ confidence score<br/>(0 extra tokens)"]
         Log[("advisor_log.jsonl<br/>tokens, sources, confidence")]
     end
 
+    subgraph Verify["Verification — how AI results are checked"]
+        Tests["Automated tests — tests/test_advisor.py<br/>fake client, 0 tokens: asserts the guardrail<br/>refuses, the cache reuses, and answers stay<br/>grounded with a confidence score"]
+        Human["Human review (in the UI)<br/>owner reads the answer, its sources,<br/>and the confidence badge before trusting it"]
+    end
+
+    %% Core scheduling app
     User --> Forms
     Forms --> Owner
     Owner --> Pet
@@ -44,19 +56,27 @@ flowchart TD
     Scheduler --> Owner
     Owner <--> JSON
 
-    %% Care Advisor data flow
+    %% Care Advisor data flow: input -> process -> output
     Ask --> Retr
     KB --> Retr
     Retr --> Guard
     Ask -. review my plan .-> Scheduler
-    Guard -- relevant --> Cache
-    Cache -- miss --> LLM
-    Cache -- hit --> Views
     Guard -- off-topic --> Views
+    Guard -- relevant --> Cache
+    Cache -- hit --> Views
+    Cache -- miss --> LLM
     LLM --> Score
     Score --> Views
     Score -.-> Log
     Guard -.-> Log
 
+    %% Verification: tests and a human check the AI results
+    Tests -. verifies .-> Guard
+    Tests -. verifies .-> Cache
+    Tests -. verifies .-> Score
+    Views -. "reads answer,<br/>sources, confidence" .-> Human
+
     classDef ai stroke:#7b6,stroke-width:2px;
+    classDef check stroke:#c86,stroke-width:2px,stroke-dasharray: 4 3;
     class Retr,KB,Cache,Guard,LLM,Score,Log ai;
+    class Tests,Human check;
