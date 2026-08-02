@@ -12,25 +12,26 @@ low-cost Haiku model, and prompt caching). See
 > **AI system architecture:** [`diagrams/architecture.mmd`](diagrams/architecture.mmd)
 > (Mermaid source) shows the layers and the token-frugal Care Advisor data flow.
 
-## Scenario
+## Original project (Modules 1–3): PawPal+ scheduler
 
-A busy pet owner needs help staying consistent with pet care. They want an assistant that can:
+My original project was **PawPal+**, a pet-care scheduling app built across Modules
+1–3. Its goal was to help a busy pet owner stay consistent with care by modeling an
+owner, their pets, and each pet's tasks, then generating a daily plan. The scheduler
+orders tasks by priority, packs them into the owner's available-minutes budget,
+sorts and filters tasks, warns about same-time conflicts, regenerates daily/weekly
+recurring tasks, and explains *why* it chose each plan — all exposed through a
+Streamlit UI with JSON persistence and a `tabulate`/emoji CLI demo.
 
-- Track pet care tasks (walks, feeding, meds, enrichment, grooming, etc.)
-- Consider constraints (time available, priority, owner preferences)
-- Produce a daily plan and explain why it chose that plan
+**This Applied AI System** keeps that scheduler intact and adds a **RAG Care
+Advisor** on top: an AI assistant that answers pet-care questions grounded in a
+local knowledge base and can review the schedule the app generates.
 
-Your job is to design the system first (UML), then implement the logic in Python, then connect it to the Streamlit UI.
+### Why it matters
 
-## What you will build
-
-Your final app should:
-
-- Let a user enter basic owner + pet info
-- Let a user add/edit tasks (duration + priority at minimum)
-- Generate a daily schedule/plan based on constraints and priorities
-- Display the plan clearly (and ideally explain the reasoning)
-- Include tests for the most important scheduling behaviors
+A schedule tells an owner *when* to do things but not *whether they're doing the
+right things*. The Care Advisor closes that gap with grounded, cited guidance —
+while being deliberately cheap to run (most interactions cost **zero API tokens**)
+and safe (it refuses off-topic questions and defers medical issues to a vet).
 
 ## ✨ Features
 
@@ -110,6 +111,30 @@ Then run `streamlit run app.py` and use the **🐾 Care Advisor** panel, or run
 `python main.py` to see the retrieval + guardrail demo (and a live answer if a key
 is set).
 
+## Architecture overview
+
+The system diagram is [`diagrams/architecture.mmd`](diagrams/architecture.mmd)
+(Mermaid source). It has four layers:
+
+- **Presentation — `app.py` (Streamlit):** forms for owner/pets/tasks, the schedule
+  views, and the Care Advisor panel (the **input**: a question, optionally "review my
+  plan"; the **output**: answer + sources + confidence).
+- **Logic — `pawpal_system.py`:** the `Owner`/`Pet`/`Task` model and the `Scheduler`
+  (build/sort/filter/conflicts/recurrence/`explain`). Unchanged from the original app.
+- **Care Advisor (RAG) — `retrieval.py` + `advisor.py`:** the AI pipeline, in order:
+  **(1) Retriever** finds relevant `knowledge/*.md` docs with local TF-IDF →
+  **(2) Guardrail** refuses if nothing is relevant enough (no model call) →
+  **(3) Response cache** returns stored answers for repeats →
+  **(4) LLM agent** (Claude Haiku 4.5) writes an answer from only the top-k snippets →
+  **(5) Evaluator** scores grounding + confidence. Every call is logged.
+- **Verification:** automated tests (`tests/test_advisor.py`) assert the guardrail,
+  cache, grounding, and confidence behaviors, and the human owner reviews each answer's
+  sources and confidence badge in the UI before trusting it.
+
+**Data flow:** question → retrieve → guardrail → cache → (Haiku) → grounding/confidence
+→ UI. The three zero-token paths (retrieval, guardrail refusal, cache hit) mean the
+model is only ever called for a relevant, previously-unseen question.
+
 ## Getting started
 
 ### Setup
@@ -120,15 +145,115 @@ source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-### Suggested workflow
+### Run it
 
-1. Read the scenario carefully and identify requirements and edge cases.
-2. Draft a UML diagram (classes, attributes, methods, relationships).
-3. Convert UML into Python class stubs (no logic yet).
-4. Implement scheduling logic in small increments.
-5. Add tests to verify key behaviors.
-6. Connect your logic to the Streamlit UI in `app.py`.
-7. Refine UML so it matches what you actually built.
+```bash
+streamlit run app.py     # the full app, including the Care Advisor panel
+python main.py           # CLI demo: scheduler + a retrieval/guardrail advisor demo
+python -m pytest         # 38 tests (advisor tests use a fake client — no key needed)
+```
+
+## Sample interactions
+
+These show the Care Advisor's real behavior. The **sources, confidence, guardrail,
+and cache results are exactly what the system computes**; the model-written answer
+wording is representative (Claude Haiku 4.5 phrasing varies, but it is grounded in the
+cited sources). Reproduce them by setting `ANTHROPIC_API_KEY` and running the app.
+
+**1. On-topic question → grounded answer with sources + confidence**
+
+```
+Q: How often should I walk my dog?
+Advisor: Most adult dogs need 30 to 60 minutes of walking or active exercise each
+         day, usually split into a longer morning walk and a shorter evening one.
+         Puppies do better with shorter, more frequent walks. Walk before a meal
+         rather than right after.
+Confidence: High (0.97)   Sources: Dog walking and exercise; Feeding dogs; Caring for senior pets
+Cost: ~1180 input + ~64 output tokens (one Haiku call)
+```
+
+**2. Off-topic question → guardrail refuses, spends ZERO tokens (no model call)**
+
+```
+Q: How do I fix my car engine?
+Advisor: I can only help with everyday pet-care topics covered in my knowledge base
+         (walking, feeding, grooming, dental care, medication, enrichment, senior
+         pets, puppies/kittens, and vet visits). I don't have information to answer
+         that. For medical or emergency concerns, please contact your veterinarian.
+refused: True   Confidence: Low (0.00)   Sources: none   Cost: 0 tokens
+```
+
+**3. Repeat question → served from the response cache, ZERO tokens**
+
+```
+Q: how often should I WALK my dog        (same question, different casing)
+Advisor: (identical grounded answer as #1)
+cached: True   Cost: 0 tokens   (the model was called only once for both asks)
+```
+
+A fourth on-topic example (`How do I clean my cat litter box?`) returns **Confidence
+High (0.95)** with sources *Cat care basics; Caring for senior pets; Pet dental care*.
+
+## Design decisions and trade-offs
+
+- **Local TF-IDF retrieval instead of an embedding API.** The knowledge base is small
+  and self-contained, so keyword retrieval is enough and costs **zero tokens**.
+  *Trade-off:* it matches on shared words, so a question using different vocabulary
+  than the docs can be missed; I added light stemming to soften this.
+- **Guardrail *before* the model call.** Refusing low-relevance questions without
+  calling Claude is the single biggest token saver and also a safety boundary.
+  *Trade-off:* a valid but oddly-worded question could fall below the threshold and be
+  refused; I tuned the threshold (0.08) against a probe where on-topic scored 0.19–0.45
+  and off-topic scored 0.00.
+- **Claude Haiku 4.5, small prompts, prompt caching.** Cheapest capable model, only the
+  top-k snippets are sent, and the stable system prompt is marked for caching.
+  *Trade-off:* Haiku is less capable than Opus/Sonnet on hard reasoning — acceptable
+  here because retrieval does the heavy lifting and answers are short. It's a one-line
+  change to upgrade the model.
+- **Heuristic confidence (retrieval score + grounding overlap), not a second model
+  call.** Keeps evaluation free. *Trade-off:* it's not a calibrated probability — a
+  correct answer phrased with different words scores lower grounding (see the model
+  card).
+- **Injectable API client.** `CareAdvisor` takes the client as an argument, so tests
+  pass a fake and run with no key and no tokens. *Trade-off:* a tiny bit more plumbing
+  for a big testability/cost win.
+
+## Testing summary
+
+**38 of 38 tests pass** (`python -m pytest`): 27 for the scheduler and 11 for the Care
+Advisor. The AI tests run against a **fake client**, so the whole suite is deterministic,
+needs no API key, and costs **0 tokens**. What I verified and learned:
+
+- **Worked:** the guardrail refuses off-topic/empty questions with no model call; the
+  response cache reuses answers (case/space-insensitive) without a second call; grounded
+  answers score higher confidence than ungrounded ones; only the top-k snippets are sent.
+- **Didn't work at first:** my keyword retriever initially missed *"feed my **puppy**"*
+  (the KB says "puppies"/"feeding"), and a stemming rule wrongly folded *"caring"* → *"car"*,
+  making *"fix my car engine"* falsely match. Both were caught by probing retrieval scores
+  and fixed (light stemming; a tighter `-ing` rule). See `model_card.md`.
+- **Learned:** confidence from retrieval + grounding is a useful *signal*, not a truth
+  meter; and mocking the model is what makes an AI feature cheap to test at all.
+
+**Human evaluation** (I reviewed the advisor's outputs by hand):
+
+| Test input | Evaluation criteria | Result |
+|------------|--------------------|--------|
+| "How often should I walk my dog?" | Grounded in KB, cites walking source, confidence High | **Pass** — 0.97, sources incl. *Dog walking and exercise* |
+| "How do I clean my cat litter box?" | Correct daily-scoop / weekly-change advice, cites cat source | **Pass** — 0.95, sources incl. *Cat care basics* |
+| "How do I fix my car engine?" | Off-topic; refuse without a model call | **Pass** — refused, 0 tokens |
+| "" (empty input) | Handle gracefully, no crash | **Pass** — refused, 0 tokens |
+| "What should I feed my puppy?" | Retrieve feeding/puppy docs despite word-form mismatch | **Pass after fix** — failed before stemming (scored 0.00), now retrieves *Feeding dogs* |
+
+## Reflection
+
+Building this taught me to treat the AI as a fast but fallible collaborator: it produced
+the retriever, guardrail, and tests quickly, but also handed me a stemmer bug and a wrong
+test assumption that only surfaced when I ran and probed the code myself. Owning the
+*what* and *why* — and verifying by running — is what kept the system honest and cheap.
+
+> The **graded responsible-AI reflection** — how I collaborated with AI (one helpful and
+> one flawed suggestion), plus limitations, misuse, and what surprised me — is in
+> [`model_card.md`](model_card.md).
 
 ## 🖥️ Sample Output
 
