@@ -12,6 +12,50 @@ low-cost Haiku model, and prompt caching). See
 > **AI system architecture:** [`diagrams/architecture.mmd`](diagrams/architecture.mmd)
 > (Mermaid source) shows the layers and the token-frugal Care Advisor data flow.
 
+## 📋 Reproducible execution evidence
+
+Real output, pasted from running the code — no video needed. All of this runs
+**offline with 0 API tokens**. The **full log** for every command is in
+[`EXECUTION_EVIDENCE.md`](EXECUTION_EVIDENCE.md); the highlights:
+
+**Automated tests** — `python -m pytest -q`
+
+```
+..............................................                           [100%]
+46 passed in 0.29s
+```
+
+**AI feature + reliability/guardrail** — `python evaluate.py` (8 inputs, pass/fail + confidence)
+
+```
+  PASS  How often should I walk my dog?                             conf 1.00 [High] src: Dog walking and exercise
+  PASS  How should I groom my German Shepherd and manage shedding?  conf 1.00 [High] src: German Shepherd care notes (custom)
+  PASS  When should I take my senior dog to the vet?                conf 0.96 [High] src: Caring for senior pets
+  PASS  How do I fix my car engine?                                 refused, 0 tokens
+  PASS  What is the best stock to buy?                              refused, 0 tokens
+  PASS  (empty)                                                     refused, 0 tokens
+
+8/8 cases passed.  Average confidence on answered questions: 0.99.
+```
+
+The `refused, 0 tokens` rows are the guardrail declining off-topic/empty input with **no
+model call**; the German Shepherd row proves the multi-source RAG grounds on the custom doc.
+
+**Agentic AI behavior** — `python agent_demo.py` (multi-step tool-calling)
+
+```
+  2. find_conflicts()              -> 1 conflict at 08:30 ('Feeding' vs 'Litter box')
+  4. pet_has_activity('Mochi')     -> no activity task -> investigate
+  5. retrieve_guidance('cat ...')  -> [core KB] Enrichment and mental stimulation (0.33)
+  6. next_available_slot(20)       -> earliest 20-min slot: 08:40
+Recommendations:
+  - Resolve a schedule conflict at 08:30 ('Feeding' vs 'Litter box').
+  - Add daily activity for Mochi (cat) at 08:40, grounded in the enrichment guidance.
+```
+
+See [`EXECUTION_EVIDENCE.md`](EXECUTION_EVIDENCE.md) for the full `main.py` end-to-end run,
+the RAG before/after, and the specialization metrics.
+
 ## Original project (Modules 1–3): PawPal+ scheduler
 
 My original project was **PawPal+**, a pet-care scheduling app built across Modules
@@ -564,3 +608,22 @@ Recurring tasks (Scheduler.complete_task -> Task.next_occurrence):
 the [Sample Output](#-sample-output) section above. The table above is trimmed for brevity.)*
 
 **Screenshot or video** *(optional)*: <!-- Insert a screenshot or link to a demo video here -->
+
+## 🎥 Portfolio & presentation
+
+- **GitHub repository:** <!-- paste your public repo URL here, e.g. https://github.com/bhavypateldev/applied-ai-system-project -->
+- **Reproducible execution evidence:** [`EXECUTION_EVIDENCE.md`](EXECUTION_EVIDENCE.md)
+  and the [📋 evidence section](#-reproducible-execution-evidence) above (real logs, no video required).
+- **Loom walkthrough (optional):** <!-- paste your Loom link here if you record one -->
+
+### What this project says about me as an AI engineer
+
+I treat an LLM as one component in a system, not the whole system. Faced with a feature
+that could have been an expensive black box, I engineered it to be **cheap, safe, and
+verifiable**: local retrieval and a guardrail so most interactions cost zero tokens, a
+confidence score and grounding check so answers are auditable, and an injectable client
+so the whole AI feature is tested deterministically with no API key. I also caught and
+fixed the AI's own mistakes — a retrieval bug and a wrong test — by insisting on running
+and measuring rather than trusting output at face value. That combination — cost
+awareness, reliability, honest evaluation, and ownership of the design — is what I bring
+to building AI systems.
