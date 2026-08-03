@@ -63,11 +63,13 @@ def tokenize(text: str) -> list[str]:
 
 @dataclass
 class Document:
-    """One knowledge-base entry: an id, a human title, and its raw text."""
+    """One knowledge-base entry: an id, a human title, its raw text, and the
+    source it came from (which lets the retriever mix multiple data sources)."""
 
     doc_id: str
     title: str
     text: str
+    source: str = "knowledge base"
     tokens: list[str] = field(default_factory=list)
 
 
@@ -83,14 +85,18 @@ class Retriever:
             self._vectorize(doc.tokens) for doc in documents
         ]
 
-    @classmethod
-    def from_directory(cls, path: str | Path = "knowledge") -> "Retriever":
-        """Build a retriever from every ``*.md`` file in a directory.
+    @staticmethod
+    def _load_documents(
+        path: str | Path, source_label: str | None = None
+    ) -> list[Document]:
+        """Load every ``*.md`` file in a directory into :class:`Document` objects.
 
-        The first ``# heading`` line (if present) becomes the document title;
-        the whole file body is what gets indexed and later shown as a source.
+        The first ``# heading`` line (if present) becomes the title; the file body
+        is indexed and later shown as a source. A missing directory yields no
+        documents (so an optional custom-docs folder is safe to reference).
         """
         directory = Path(path)
+        label = source_label or directory.name
         documents: list[Document] = []
         for md_file in sorted(directory.glob("*.md")):
             raw = md_file.read_text(encoding="utf-8").strip()
@@ -104,10 +110,43 @@ class Retriever:
                     doc_id=md_file.stem,
                     title=title,
                     text=raw,
+                    source=label,
                     tokens=tokenize(f"{title} {raw}"),
                 )
             )
+        return documents
+
+    @classmethod
+    def from_directory(
+        cls, path: str | Path = "knowledge", source_label: str | None = None
+    ) -> "Retriever":
+        """Build a retriever from a single directory of ``*.md`` files."""
+        return cls(cls._load_documents(path, source_label))
+
+    @classmethod
+    def from_directories(cls, sources) -> "Retriever":
+        """Build a retriever from **multiple** data sources (RAG enhancement).
+
+        ``sources`` is an iterable of directory paths, or ``(path, label)`` pairs
+        to give each source a friendly name shown in citations. Documents from all
+        sources are indexed into one TF-IDF space, so a question can be answered
+        from whichever source is most relevant.
+        """
+        documents: list[Document] = []
+        for entry in sources:
+            if isinstance(entry, (tuple, list)):
+                path, label = entry
+            else:
+                path, label = entry, None
+            documents.extend(cls._load_documents(path, label))
         return cls(documents)
+
+    @classmethod
+    def from_default_sources(cls) -> "Retriever":
+        """The app's default: the curated core KB plus optional custom docs."""
+        return cls.from_directories(
+            [("knowledge", "core KB"), ("custom_knowledge", "custom docs")]
+        )
 
     @staticmethod
     def _compute_idf(documents: list[Document]) -> dict[str, float]:

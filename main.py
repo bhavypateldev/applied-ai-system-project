@@ -164,7 +164,7 @@ def demo_advisor(owner: Owner, scheduler: Scheduler) -> None:
     print("🐾 Care Advisor (RAG extension)")
     print("=" * 52)
 
-    advisor = CareAdvisor(Retriever.from_directory("knowledge"), log_path=None)
+    advisor = CareAdvisor(Retriever.from_default_sources(), log_path=None)
 
     # 1) Local retrieval — free, offline, no tokens.
     question = "How often should I walk my dog?"
