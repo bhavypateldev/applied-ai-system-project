@@ -611,7 +611,7 @@ the [Sample Output](#-sample-output) section above. The table above is trimmed f
 
 ## 🎥 Portfolio & presentation
 
-- **GitHub repository:** <!-- paste your public repo URL here, e.g. https://github.com/bhavypateldev/applied-ai-system-project -->
+- **GitHub repository:** https://github.com/bhavypateldev/applied-ai-system-project
 - **Reproducible execution evidence:** [`EXECUTION_EVIDENCE.md`](EXECUTION_EVIDENCE.md)
   and the [📋 evidence section](#-reproducible-execution-evidence) above (real logs, no video required).
 - **Loom walkthrough (optional):** <!-- paste your Loom link here if you record one -->
