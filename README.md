@@ -1,8 +1,8 @@
-# PawPal+ — Applied AI System
+PawPal+ — Applied AI System
 
-**PawPal+** is a Streamlit app that helps a pet owner plan care tasks for their pet.
+PawPal+ is a Streamlit app that helps a pet owner plan care tasks for their pet.
 This repository is the **Applied AI System** version: it extends the original
-scheduling app with a **RAG Care Advisor** — a retrieval-grounded assistant that
+scheduling app with a **RAG SYSTEM** — a retrieval-grounded assistant that
 answers everyday pet-care questions and can review your generated schedule. The
 advisor is engineered to spend as few Claude API tokens as possible (local
 retrieval, an off-topic guardrail that never calls the model, a response cache, the
