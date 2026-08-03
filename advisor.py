@@ -55,6 +55,25 @@ SYSTEM_INSTRUCTIONS = (
     "symptoms, tell the owner to contact their vet."
 )
 
+# Specialization (stretch feature): swappable answer styles. Each appends a
+# constrained-format instruction plus a one-shot example to the system prompt so
+# the model's output style measurably changes without any new logic. "default"
+# is the standard 2-4 sentence prose answer.
+STYLE_INSTRUCTIONS: dict[str, str] = {
+    "default": "",
+    "checklist": (
+        "\n\nOUTPUT STYLE — respond as a SHORT ACTION CHECKLIST, not prose: at "
+        "most 3 bullet points, each on its own line starting with '- ' and an "
+        "imperative verb. Add a '(when: ...)' hint if timing matters. No intro or "
+        "closing sentence.\n"
+        "Example question: How often should I walk my dog?\n"
+        "Example answer:\n"
+        "- Walk 30-60 minutes total (when: morning + evening)\n"
+        "- Keep puppy walks short and frequent\n"
+        "- Walk before meals, not right after"
+    ),
+}
+
 # Shown when the guardrail blocks a question before any model call.
 REFUSAL_MESSAGE = (
     "I can only help with everyday pet-care topics covered in my knowledge base "
@@ -121,11 +140,18 @@ class CareAdvisor:
 
     # -- public API -----------------------------------------------------------
 
-    def ask(self, question: str, plan_context: str | None = None) -> AdvisorResult:
+    def ask(
+        self,
+        question: str,
+        plan_context: str | None = None,
+        style: str = "default",
+    ) -> AdvisorResult:
         """Answer a pet-care question, grounded in the local knowledge base.
 
         ``plan_context`` optionally passes the current schedule (e.g. the output
         of ``Scheduler.explain``) so the advisor can review that specific plan.
+        ``style`` selects an answer format (see ``STYLE_INSTRUCTIONS``): "default"
+        prose or "checklist" for a constrained action list.
         """
         question = (question or "").strip()
         hits = self.retriever.retrieve(question, top_k=self.top_k) if question else []
@@ -143,8 +169,8 @@ class CareAdvisor:
             self._log(result, top_score, cache_hit=False)
             return result
 
-        # (2) Response cache: identical question (+ plan) -> reuse the answer.
-        key = self._cache_key(question, plan_context)
+        # (2) Response cache: identical question (+ plan + style) -> reuse it.
+        key = self._cache_key(question, plan_context, style)
         if key in self._cache:
             cached = replace(self._cache[key], cached=True)
             self._log(cached, top_score, cache_hit=True)
@@ -152,7 +178,7 @@ class CareAdvisor:
 
         # (3) Generate a grounded answer with the (cheap) model.
         context = self._format_context(hits)
-        response = self._create_message(context, question, plan_context)
+        response = self._create_message(context, question, plan_context, style)
         answer = self._extract_text(response).strip() or REFUSAL_MESSAGE
         in_tokens, out_tokens = self._usage(response)
 
@@ -190,7 +216,11 @@ class CareAdvisor:
         return self.client
 
     def _create_message(
-        self, context: str, question: str, plan_context: str | None
+        self,
+        context: str,
+        question: str,
+        plan_context: str | None,
+        style: str = "default",
     ) -> object:
         """Call the Messages API with a small, prompt-cached system prompt."""
         user_parts = [f"Knowledge base excerpts:\n{context}"]
@@ -201,15 +231,16 @@ class CareAdvisor:
             "Answer using only the excerpts above. If they don't cover it, say "
             "you don't have enough information."
         )
+        system_text = SYSTEM_INSTRUCTIONS + STYLE_INSTRUCTIONS.get(style, "")
         return self._client_or_default().messages.create(
             model=self.model,
             max_tokens=self.max_tokens,
             system=[
-                # Stable across every call -> mark it for prompt caching so the
-                # prefix is billed at a discount as the instructions/KB grow.
+                # Stable per style -> mark it for prompt caching so the prefix is
+                # billed at a discount as the instructions/KB grow.
                 {
                     "type": "text",
-                    "text": SYSTEM_INSTRUCTIONS,
+                    "text": system_text,
                     "cache_control": {"type": "ephemeral"},
                 }
             ],
@@ -249,7 +280,10 @@ class CareAdvisor:
         """Render retrieved documents as numbered, labeled excerpts."""
         blocks = []
         for index, (doc, score) in enumerate(hits, start=1):
-            blocks.append(f"[{index}] {doc.title} (relevance {score:.2f})\n{doc.text}")
+            blocks.append(
+                f"[{index}] {doc.title} — source: {doc.source} "
+                f"(relevance {score:.2f})\n{doc.text}"
+            )
         return "\n\n".join(blocks)
 
     @staticmethod
@@ -269,10 +303,12 @@ class CareAdvisor:
         return supported / len(answer_tokens)
 
     @staticmethod
-    def _cache_key(question: str, plan_context: str | None) -> str:
-        """Normalize a question (+ plan) into a stable cache key."""
+    def _cache_key(question: str, plan_context: str | None, style: str = "default") -> str:
+        """Normalize a question (+ plan + style) into a stable cache key."""
         base = " ".join(tokenize(question))
-        return base if not plan_context else f"{base}||{hash(plan_context)}"
+        if plan_context:
+            base = f"{base}||{hash(plan_context)}"
+        return f"{base}::{style}"
 
     def _log(self, result: AdvisorResult, top_score: float, cache_hit: bool) -> None:
         """Append one JSON line describing this call (for cost/behavior audits)."""

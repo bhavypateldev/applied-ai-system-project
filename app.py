@@ -263,7 +263,8 @@ st.caption(
 # Build the retriever and advisor once, then keep them in session state so the
 # advisor's response cache survives Streamlit's per-interaction reruns.
 if "advisor" not in st.session_state:
-    st.session_state.advisor = CareAdvisor(Retriever.from_directory("knowledge"))
+    # RAG enhancement: retrieve from the curated core KB *and* custom_knowledge/.
+    st.session_state.advisor = CareAdvisor(Retriever.from_default_sources())
 advisor: CareAdvisor = st.session_state.advisor
 
 if not ensure_api_key():
@@ -278,10 +279,19 @@ question = st.text_input(
     placeholder="e.g. How often should I walk my dog?",
     key="advisor_question",
 )
-review_plan = st.checkbox(
-    "Also consider my current schedule when answering",
-    help="Feeds today's generated plan to the advisor so it can comment on it.",
-)
+adv_col1, adv_col2 = st.columns(2)
+with adv_col1:
+    review_plan = st.checkbox(
+        "Also consider my current schedule when answering",
+        help="Feeds today's generated plan to the advisor so it can comment on it.",
+    )
+with adv_col2:
+    style = st.radio(
+        "Answer style",
+        ["default", "checklist"],
+        horizontal=True,
+        help="Specialization (stretch feature): standard prose vs. a short action checklist.",
+    )
 
 if st.button("Ask the advisor"):
     if not question.strip():
@@ -291,7 +301,7 @@ if st.button("Ask the advisor"):
         if review_plan:
             plan_context = scheduler.explain(scheduler.build_plan(owner.all_tasks()))
         try:
-            result = advisor.ask(question, plan_context=plan_context)
+            result = advisor.ask(question, plan_context=plan_context, style=style)
         except Exception as error:  # e.g. missing key / network / SDK not installed
             result = None
             st.error(
