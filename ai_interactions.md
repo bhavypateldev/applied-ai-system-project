@@ -103,3 +103,73 @@ else — the detailed prompt effectively encoded the edge cases I cared about.
 > *Note: this is a two-prompt comparison (both Claude), which SF11 permits. If your section
 > specifically requires two different **models**, run Prompt B through another tool (e.g.
 > Gemini or Copilot) and add its result as a third column.*
+
+---
+
+## Agentic Workflow (stretch feature) — reasoning traces
+
+I built a multi-step **plan-review agent** (`agent.py`) that reviews a daily schedule
+using a decision-making chain with **tool-calls**. It is deterministic and token-free:
+the "reasoning" is explicit decisions and the tools are real functions (the Scheduler's
+`find_conflicts` and `next_available_slot`, a task inspector, and the RAG retriever).
+Run it with `python agent_demo.py`, which also writes the full trace to
+[`agent_trace.md`](agent_trace.md).
+
+Below is the intermediate reasoning trace from one run (sample owner *Jordan* with
+*Biscuit* the dog and *Mochi* the cat). Note how the agent **plans**, then calls tools,
+observes each result, and **decides** — chaining retrieval + the scheduler to turn a
+detected gap into a concrete, grounded recommendation:
+
+```
+Step 1 — PLAN: check conflicts, per-pet activity, and free time.
+Step 2 — tool-call find_conflicts()
+         observation: 1 conflict at 08:30 ('Feeding' vs 'Litter box')
+         decision: recommend a fix
+Step 3 — tool-call pet_has_activity(pet_name='Biscuit')
+         observation: has an activity task  -> ok
+Step 4 — tool-call pet_has_activity(pet_name='Mochi')
+         observation: no activity task  -> investigate
+Step 5 — tool-call retrieve_guidance(query='cat exercise enrichment activity play')
+         observation: [core KB] Enrichment and mental stimulation (0.33)
+         decision: ground the recommendation in this source
+Step 6 — tool-call next_available_slot(duration=20)
+         observation: earliest 20-min slot: 08:40
+         decision: propose this start time
+Step 7 — SYNTHESIZE -> 2 recommendations
+```
+
+**Resulting recommendations:**
+1. Resolve a schedule conflict at 08:30 ('Feeding' vs 'Litter box').
+2. Add daily activity for Mochi (cat) at 08:40, grounded in the enrichment guidance.
+
+The complete step-by-step trace is committed in [`agent_trace.md`](agent_trace.md).
+
+---
+
+## Specialization / prompt style (stretch feature) — measurable difference
+
+I added a **few-shot specialization** to the advisor: a `"checklist"` answer style
+that appends a format rule plus a one-shot example to the system prompt
+(`STYLE_INSTRUCTIONS` in `advisor.py`). Same facts, measurably different output shape.
+Run `python specialization_demo.py` (or `--live` for real Claude output).
+
+**Request specializes:** the checklist system prompt is **+421 characters** over the
+baseline (the format rule + one-shot example), confirmed by capturing the exact system
+prompt sent to the model.
+
+**Output measurably differs** (metrics on a walking question):
+
+| Style | Lines | Bullets | Words | Shape |
+|-------|------:|--------:|------:|-------|
+| default (baseline) | 1 | 0 | 42 | prose paragraph |
+| checklist (specialized) | 3 | 3 | 23 | short action list |
+
+```
+default:   "Most adult dogs need 30 to 60 minutes of walking each day, usually split
+            into a morning and an evening walk. Puppies do better with shorter, more
+            frequent walks, and it is best to walk before a meal rather than right after."
+
+checklist: - Walk 30-60 minutes total (when: morning + evening)
+           - Keep puppy walks short and frequent
+           - Walk before meals, not right after
+```

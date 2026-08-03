@@ -111,6 +111,66 @@ Then run `streamlit run app.py` and use the **🐾 Care Advisor** panel, or run
 `python main.py` to see the retrieval + guardrail demo (and a live answer if a key
 is set).
 
+## 🚀 Stretch features
+
+Four optional enhancements, all built on the same RAG component and all runnable
+offline (0 tokens) by default:
+
+### 1. RAG enhancement — multiple data sources
+
+The retriever now indexes the curated core knowledge base **plus** a user-supplied
+`custom_knowledge/` folder (`Retriever.from_default_sources()`), and each answer cites
+which source it used. This lets you drop in breed- or household-specific notes.
+
+**Before/after** (question: *"How should I groom my German Shepherd and manage shedding?"*):
+
+| | Top result | Score |
+|-|-----------|------:|
+| **Before** (core KB only) | *Grooming and coat care* (generic) | 0.181 |
+| **After** (core KB + custom docs) | *German Shepherd care notes* **(custom)** | **0.300** |
+
+Adding one custom doc moved the answer from generic grooming advice to breed-specific
+guidance — the advisor now grounds on the more relevant source.
+
+### 2. Agentic workflow — multi-step plan review with tool-calls
+
+`agent.py` runs a **decision-making chain with tool-calls** over a schedule: it plans
+the checks, then calls real tools (`find_conflicts`, `pet_has_activity`,
+`retrieve_guidance`, `next_available_slot`), observes each result, and decides on
+grounded recommendations — e.g. *"Mochi (cat) has no activity task → retrieve enrichment
+guidance → propose the free 08:40 slot."* It's deterministic and token-free. Run
+`python agent_demo.py`; the full reasoning trace is saved to
+[`agent_trace.md`](agent_trace.md) and discussed in [`ai_interactions.md`](ai_interactions.md).
+
+### 3. Specialization — few-shot answer styles
+
+The advisor supports a `style` argument (`ask(..., style="checklist")`, also a UI
+selector). The `"checklist"` style appends a format rule + a one-shot example to the
+system prompt, measurably changing the output shape — **same facts, different form:**
+
+| Style | Lines | Bullets | Words |
+|-------|------:|--------:|------:|
+| default (prose) | 1 | 0 | 42 |
+| checklist | 3 | 3 | 23 |
+
+Run `python specialization_demo.py` (add `--live` for real Claude output).
+
+### 4. Evaluation harness
+
+`evaluate.py` runs the advisor over a fixed set of inputs and prints a pass/fail table
+with confidence scores. It checks answer-vs-refusal routing, that the right source is
+retrieved (including the custom German-Shepherd doc), and confidence floors. Offline it
+scores **8/8 cases passed, average confidence 0.99** with zero tokens; `--live` measures
+real answers.
+
+```
+PASS  How often should I walk my dog?      conf 1.00 [High] src: Dog walking and exercise
+PASS  How should I groom my German Shep...  conf 1.00 [High] src: German Shepherd care notes (custom)
+PASS  How do I fix my car engine?           refused, 0 tokens
+...
+8/8 cases passed.  Average confidence on answered questions: 0.99.
+```
+
 ## Architecture overview
 
 The system diagram is [`diagrams/architecture.mmd`](diagrams/architecture.mmd)
@@ -148,9 +208,14 @@ pip install -r requirements.txt
 ### Run it
 
 ```bash
-streamlit run app.py     # the full app, including the Care Advisor panel
-python main.py           # CLI demo: scheduler + a retrieval/guardrail advisor demo
-python -m pytest         # 38 tests (advisor tests use a fake client — no key needed)
+streamlit run app.py            # the full app, including the Care Advisor panel
+python main.py                  # CLI demo: scheduler + a retrieval/guardrail advisor demo
+python -m pytest                # 46 tests (AI tests use a fake client — no key needed)
+
+# Optional stretch-feature scripts (all run offline / 0 tokens by default):
+python evaluate.py              # evaluation harness: pass/fail + confidence summary
+python agent_demo.py            # agentic plan-review workflow + saves agent_trace.md
+python specialization_demo.py   # baseline vs. checklist style, measurable difference
 ```
 
 ## Sample interactions
@@ -220,9 +285,10 @@ High (0.95)** with sources *Cat care basics; Caring for senior pets; Pet dental 
 
 ## Testing summary
 
-**38 of 38 tests pass** (`python -m pytest`): 27 for the scheduler and 11 for the Care
-Advisor. The AI tests run against a **fake client**, so the whole suite is deterministic,
-needs no API key, and costs **0 tokens**. What I verified and learned:
+**46 of 46 tests pass** (`python -m pytest`): 27 for the scheduler, 11 for the Care
+Advisor, and 8 for the stretch features (multi-source RAG, styles, the agent, the eval
+harness). The AI tests run against a **fake client**, so the whole suite is
+deterministic, needs no API key, and costs **0 tokens**. What I verified and learned:
 
 - **Worked:** the guardrail refuses off-topic/empty questions with no model call; the
   response cache reuses answers (case/space-insensitive) without a second call; grounded
@@ -327,8 +393,9 @@ Run the full suite from the project root:
 python -m pytest
 ```
 
-The suite has **38 tests total**: 27 for the scheduling logic
-(`tests/test_pawpal.py`) and 11 for the RAG Care Advisor (`tests/test_advisor.py`).
+The suite has **46 tests total**: 27 for the scheduling logic
+(`tests/test_pawpal.py`), 11 for the RAG Care Advisor (`tests/test_advisor.py`), and 8
+for the stretch features (`tests/test_stretch.py`).
 
 **Scheduling tests** (`tests/test_pawpal.py`, 27 tests):
 
@@ -368,15 +435,16 @@ The suite has **38 tests total**: 27 for the scheduling logic
 Successful run:
 
 ```
-collected 38 items
+collected 46 items
 
-tests\test_advisor.py ...........                                        [ 28%]
-tests\test_pawpal.py ...........................                         [100%]
+tests\test_advisor.py ...........                                        [ 23%]
+tests\test_pawpal.py ...........................                         [ 82%]
+tests\test_stretch.py ........                                           [100%]
 
-============================= 38 passed in 0.19s ==============================
+============================= 46 passed in 0.37s ==============================
 ```
 
-**Confidence level: ★★★★☆ (4/5).** All 38 tests pass, covering the scheduling logic
+**Confidence level: ★★★★☆ (4/5).** All 46 tests pass, covering the scheduling logic
 (happy paths + edge cases for sorting, filtering, conflicts, recurrence, persistence,
 slot-finding) and the Care Advisor (retrieval guardrail, response cache, grounding,
 confidence, prompt shape, logging) — the AI tests run with a fake client, so they need
